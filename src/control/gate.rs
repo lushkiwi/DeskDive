@@ -122,6 +122,8 @@ pub(super) fn acts_on_desktop(update: &Update) -> bool {
             | Action::Drag { .. }
             | Action::Scroll { .. }
             | Action::Key { .. }
+            | Action::Hold { .. }
+            | Action::Look { .. }
             | Action::Text(_) => true,
             Action::Inspect { .. }
             | Action::Wait(_)
@@ -186,6 +188,7 @@ pub(super) fn classify(update: &Update, review_id: u64, timeout: Duration) -> Ga
 pub(super) fn summary(update: &Update) -> String {
     let detail = match update {
         Update::Ready(Action::Key { chord }) => chord.join("+"),
+        Update::Ready(Action::Hold { chord, ms }) => format!("Hold {} {ms}ms", chord.join("+")),
         Update::Ready(Action::Text(text)) => format!("Type {text}"),
         Update::Ready(Action::Click {
             target: Target::Query(label),
