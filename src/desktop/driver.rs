@@ -16,6 +16,13 @@ const HISTORY_LEN: usize = 16;
 
 /// Upper bound for a single `Hold`, so a stuck input can't outlive a turn.
 const MAX_HOLD_MS: u32 = 30_000;
+/// Largest single relative step for `Look`, and the gap between steps.
+const LOOK_STEP_PX: u32 = 40;
+const LOOK_STEP_GAP: Duration = Duration::from_millis(4);
+/// Games poll input per frame or tick; a press and release in the same
+/// instant (or a press before the new hover position is seen) can be lost.
+const CLICK_SETTLE: Duration = Duration::from_millis(20);
+const CLICK_HOLD: Duration = Duration::from_millis(40);
 
 pub(super) trait Driver: Clone + Send + Sync + 'static {
     fn core(&self) -> &DesktopCore;
@@ -332,7 +339,7 @@ impl<D: Driver> Action<'_, D> {
                 }
                 self.glide_to(id, point.to_pixel(bounds)?, &monitors)
                     .await?;
-                tokio::task::yield_now().await;
+                self.wait_until(Instant::now() + CLICK_SETTLE).await?;
                 self.check()?;
                 self.resolve_current(id)?;
                 for i in 1..=*count {
@@ -343,7 +350,9 @@ impl<D: Driver> Action<'_, D> {
                     }
                     self.driver.click_count(i);
                     self.set(Held::Button(*button), true)?;
+                    let held = self.wait_until(Instant::now() + CLICK_HOLD).await;
                     self.set(Held::Button(*button), false)?;
+                    held?;
                 }
                 self.driver.click_count(0);
             }
@@ -408,8 +417,24 @@ impl<D: Driver> Action<'_, D> {
                 wait?;
             }
             Primitive::Look { dx, dy } => {
-                self.check()?;
-                self.driver.move_by(*dx, *dy)?;
+                // Spread the motion across frames in small steps so games
+                // that read per-frame deltas (or clip the cursor to the
+                // window) apply the full offset consistently.
+                let steps = (dx.unsigned_abs().max(dy.unsigned_abs()))
+                    .div_ceil(LOOK_STEP_PX)
+                    .max(1);
+                let (mut sent_x, mut sent_y) = (0i64, 0i64);
+                for i in 1..=i64::from(steps) {
+                    if i > 1 {
+                        self.wait_until(Instant::now() + LOOK_STEP_GAP).await?;
+                    }
+                    self.check()?;
+                    let x = i64::from(*dx) * i / i64::from(steps);
+                    let y = i64::from(*dy) * i / i64::from(steps);
+                    self.driver
+                        .move_by((x - sent_x) as i32, (y - sent_y) as i32)?;
+                    (sent_x, sent_y) = (x, y);
+                }
             }
             Primitive::Text(text) => {
                 tokio::select! {
